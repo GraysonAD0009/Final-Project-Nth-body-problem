@@ -1,3 +1,4 @@
+import sys
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -452,7 +453,7 @@ class MultipoleGravitySolver:
 
         return potential
 
-def evaluate_direct_exact(self, target_point: np.ndarray) -> float:
+    def evaluate_direct_exact(self, target_point: np.ndarray) -> float:
         """Compute exact O(N) Newtonian potential across all point masses.
 
         Parameters
@@ -469,7 +470,7 @@ def evaluate_direct_exact(self, target_point: np.ndarray) -> float:
         dists = np.maximum(np.linalg.norm(diffs, axis=1), 1.0)
         return float(-np.sum(G_KM * self.ensemble.masses / dists))
 
-def query_kdtree_neighbors(
+    def query_kdtree_neighbors(
         self, target_point: np.ndarray, k: int = 25
     ) -> tuple[np.ndarray, np.ndarray]:
         """Use Scikit-learn KDTree to find k nearest point masses.
