@@ -41,7 +41,7 @@ class CelestialBody(ABC):
         """Compute exact O(N) Newtonian gravitational potential at a 3D coordinate."""
         pass
 
-    # --- Dunder Methods ---
+    # Dunder
     def __len__(self) -> int:
         return len(self.masses)
 
@@ -289,10 +289,12 @@ def create_pluto_system(total_n: int, std_ratio: float, mass_multiplier: float) 
     Creates the Pluto barycentric system with realistic positions (km),
     circular barycentric orbital velocities (km/s), and masses (kg).
     """
+    # Mass
     m_pluto = 1.303e22 * mass_multiplier
     m_charon = 1.586e21 * mass_multiplier
     m_sys = m_pluto + m_charon
 
+    # Radius (distance from barycenter), Orbital Velocities 
     r_pluto = 2035.0
     r_charon = 17536.0
     v_pluto = np.sqrt(G_KM * m_charon * r_pluto / (19571.0 ** 2))
@@ -340,7 +342,7 @@ def run_ten_million_scaling_benchmark() -> list[dict]:
     step_counts = [10_000, 100_000, 1_000_000, 5_000_000, 10_000_000]
     results = []
 
-    print("\n=== STAGE 7: SCALING BENCHMARK TOWARD n = 10,000,000 ===", flush=True)
+    print("\n=== Benchmark Approaching n = 10,000,000 ===", flush=True)
     print(
         f"{'n Points':>12} | {'KDTree (s)':>10} | {'Multipole (s)':>13} | "
         f"{'Direct (s)':>10} | {'Order-2 Err':>11} | {'Data RAM (MB)':>13}",
@@ -427,7 +429,7 @@ class PlutoMultipoleDashboard:
         self.reset_btn = pn.widgets.Button(name="Reset Orbits", button_type="warning", width=120)
         self.reset_btn.on_click(self._reset_simulation)
 
-        # Stage 7 Benchmark Trigger
+        # SBenchmark Trigger
         self.bench_btn = pn.widgets.Button(
             name="Run 10,000,000-Point Scaling Benchmark", button_type="success", width=280
         )
@@ -603,10 +605,11 @@ class PlutoMultipoleDashboard:
             bodies=bodies,
             ensemble=ensemble,
             solver=solver,
-            title="Interactive 3D Point-Mass Cloud & Multipole Nodes",
+            title="3D Point-Masses & Multipole Nodes",
         )
         fig_err = self._build_error_chart(errors_pct, mp_order)
 
+        # Timers and Evals
         telemetry = (
             f"### Numerical Accuracy & Optimization Telemetry\n"
             f"- **Active Point Masses (`len(ensemble)`):** `{len(ensemble):,}`\n"
@@ -623,7 +626,7 @@ class PlutoMultipoleDashboard:
             pn.Column(pn.pane.Matplotlib(fig_err, tight=True, dpi=105), pn.pane.Markdown(telemetry, width=420)),
         )
 
-    # marginal error check
+    # Marginal error check
     def _build_error_chart(self, errors_pct, active_order):
         fig, ax = plt.subplots(figsize=(4.4, 2.8))
         orders = ["Order 0\n(Monopole)", "Order 1\n(+ Dipole)", "Order 2\n(+ Quadrupole)"]
