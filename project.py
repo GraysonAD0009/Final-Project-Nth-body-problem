@@ -1115,8 +1115,8 @@ def _run_and_render(
 
     # marginal error check
     def _build_error_chart(
-        self, errors_pct: dict[int, float], active_order: int
-    ) -> plt.Figure:
+            self, errors_pct: dict[int, float], active_order: int
+        ) -> plt.Figure:
         """Build Matplotlib bar chart comparing multipole expansion errors.
 
         Parameters
