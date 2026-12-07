@@ -1013,7 +1013,7 @@ class PlutoMultipoleDashboard:
         )
         return pn.Row(pn.pane.Plotly(fig_3d), status)
 
-def _run_and_render(
+    def _run_and_render(
         self,
         std_ratio: float,
         mass_mult: float,
@@ -1039,7 +1039,7 @@ def _run_and_render(
             Panel row with 3D Plotly scatter plot, error bar chart, and stats.
         """
         t0 = time.perf_counter()
-
+        
         bodies = create_pluto_system(
             total_n=n_points,
             std_ratio=std_ratio,
