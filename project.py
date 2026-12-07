@@ -9,6 +9,7 @@ import plotly.graph_objects as go
 from sklearn.neighbors import KDTree
 from sklearn.cluster import MiniBatchKMeans
 import panel as pn
+from matplotlib.figure import Figure
 
 pn.extension("plotly")
 
@@ -1118,7 +1119,7 @@ class PlutoMultipoleDashboard:
     # marginal error check
     def _build_error_chart(
             self, errors_pct: dict[int, float], active_order: int
-    ) -> plt.Figure:
+    ) -> Figure:
         """Build Matplotlib bar chart comparing multipole expansion errors.
 
         Parameters
