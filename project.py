@@ -1041,7 +1041,7 @@ class PlutoMultipoleDashboard:
             Panel row with 3D Plotly scatter plot, error bar chart, and stats.
         """
         t0 = time.perf_counter()
-    
+
         bodies = create_pluto_system(
             total_n=n_points,
             std_ratio=std_ratio,
@@ -1118,7 +1118,7 @@ class PlutoMultipoleDashboard:
     # marginal error check
     def _build_error_chart(
             self, errors_pct: dict[int, float], active_order: int
-        ) -> plt.Figure:
+    ) -> plt.Figure:
         """Build Matplotlib bar chart comparing multipole expansion errors.
 
         Parameters
