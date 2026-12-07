@@ -738,6 +738,7 @@ def run_ten_million_scaling_benchmark() -> list[dict[str, float | int]]:
         )
     return results
 
+
 # Plotly system
 class PlutoMultipoleDashboard:
     """Interactive HoloViz Panel UI with Plotly 3D Viewports + 10M Profiler."""
@@ -1015,11 +1016,11 @@ class PlutoMultipoleDashboard:
         return pn.Row(pn.pane.Plotly(fig_3d), status)
 
     def _run_and_render(
-        self,
-        std_ratio: float,
-        mass_mult: float,
-        n_points: int,
-        mp_order: int,
+            self,
+            std_ratio: float,
+            mass_mult: float,
+            n_points: int,
+            mp_order: int,
     ) -> pn.Row:
         """Compute multipole potentials and render 3D view plus error chart.
 
@@ -1040,7 +1041,7 @@ class PlutoMultipoleDashboard:
             Panel row with 3D Plotly scatter plot, error bar chart, and stats.
         """
         t0 = time.perf_counter()
-        
+    
         bodies = create_pluto_system(
             total_n=n_points,
             std_ratio=std_ratio,
@@ -1228,8 +1229,8 @@ class PlutoMultipoleDashboard:
             pn.pane.Matplotlib(fig, dpi=105),
         )
 
-
     # Panel
+
     def panel_app(self) -> pn.Column:
         """Assemble the complete multi-tab HoloViz Panel application.
 
@@ -1264,7 +1265,7 @@ class PlutoMultipoleDashboard:
             ),
         )
         return pn.Column(title, shared_controls, tabs)
-        
+
 
 def main() -> None:
     """Run default Pluto-Charon multipole verification and save figures."""
