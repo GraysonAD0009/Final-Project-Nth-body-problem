@@ -469,7 +469,7 @@ def evaluate_direct_exact(self, target_point: np.ndarray) -> float:
         dists = np.maximum(np.linalg.norm(diffs, axis=1), 1.0)
         return float(-np.sum(G_KM * self.ensemble.masses / dists))
 
-    def query_kdtree_neighbors(
+def query_kdtree_neighbors(
         self, target_point: np.ndarray, k: int = 25
     ) -> tuple[np.ndarray, np.ndarray]:
         """Use Scikit-learn KDTree to find k nearest point masses.
