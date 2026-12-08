@@ -1,13 +1,12 @@
 import argparse
 import time
-from typing import Sequence, TypeAlias, Union
 from abc import ABC, abstractmethod
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence, Union
+from typing import Sequence, TypeAlias, Union
 import matplotlib
-matplotlib.use("Agg")
+
 import matplotlib.pyplot as plt
 import numpy as np
 import numpy.typing as npt
@@ -18,6 +17,7 @@ from matplotlib.figure import Figure
 from sklearn.cluster import MiniBatchKMeans
 from sklearn.neighbors import KDTree
 
+matplotlib.use("Agg")
 pn.extension("plotly")
 
 # Type aliases for strict mypy compliance
@@ -308,6 +308,8 @@ class BarycentricEnsemble:
             Number of point masses.
         """
         return int(len(self.masses))
+
+
 # Point Mass Generator
 class PlanetaryBody(CelestialBody):
     """Concrete planetary body separating physical position/velocity from density."""
@@ -571,6 +573,7 @@ class MultipoleGravitySolver:
             potential += float(np.sum(-0.5 * G_KM * quad_contract / (d ** 5)))
 
         return potential
+
     def evaluate_direct_exact(self, target_point: FloatArray) -> float:
         """Compute exact O(N) Newtonian potential across all point masses.
 
@@ -828,6 +831,7 @@ def create_pluto_system(
     )
 
     return [pluto, charon, styx, nix, kerberos, hydra]
+
 
 def run_ten_million_scaling_benchmark() -> list[dict[str, float | int]]:
     """Measure KDTree indexing, multipole solve time, error, and RAM.
@@ -1136,7 +1140,6 @@ class PlutoMultipoleDashboard:
         )
         return fig
 
-    
     def _step_and_render_orbit(
         self, frame: int, dt_hours: float
     ) -> pn.Row:
@@ -1361,7 +1364,7 @@ class PlutoMultipoleDashboard:
                     "Click **Run 10,000,000-Point Scaling Benchmark** above to start."
                 )
             )
-        
+
         rows: list[dict[str, float | int]] = (
             run_ten_million_scaling_benchmark()
         )
@@ -1562,4 +1565,3 @@ if __name__ == "__main__":
 elif __name__.startswith("bokeh"):
     dashboard_app: pn.Column = PlutoMultipoleDashboard().panel_app()
     dashboard_app.servable()
-    
