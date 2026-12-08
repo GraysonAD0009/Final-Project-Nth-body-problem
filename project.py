@@ -1,5 +1,6 @@
 import argparse
 import time
+from typing import Sequence, TypeAlias, Union
 from abc import ABC, abstractmethod
 from collections import deque
 from dataclasses import dataclass
@@ -20,9 +21,9 @@ from sklearn.neighbors import KDTree
 pn.extension("plotly")
 
 # Type aliases for strict mypy compliance
-FloatArray = npt.NDArray[np.float64]
-IntArray = npt.NDArray[np.intp]
-StrArray = npt.NDArray[np.str_]
+FloatArray: TypeAlias = npt.NDArray[np.float64]
+IntArray: TypeAlias = npt.NDArray[np.intp]
+StrArray: TypeAlias = npt.NDArray[np.object_]
 
 # Gravitational Constant, km^3 / (kg * s^2)
 G_KM: float = 6.67430e-20
