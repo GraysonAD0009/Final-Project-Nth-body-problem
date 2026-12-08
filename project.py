@@ -1,26 +1,34 @@
-import sys
+import argparse
 import time
 from abc import ABC, abstractmethod
+from collections import deque
 from dataclasses import dataclass
-from typing import Union
-import numpy as np
+from pathlib import Path
+from typing import Sequence, Union
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import plotly.graph_objects as go
-from sklearn.neighbors import KDTree
-from sklearn.cluster import MiniBatchKMeans
+import numpy as np
+import numpy.typing as npt
 import panel as pn
+import plotly.graph_objects as go
+from matplotlib.axes import Axes
 from matplotlib.figure import Figure
+from sklearn.cluster import MiniBatchKMeans
+from sklearn.neighbors import KDTree
 
 pn.extension("plotly")
 
-# Naming conventions may be difficult to keep track up
-# Will readjust as needed
+# Type aliases for strict mypy compliance
+FloatArray = npt.NDArray[np.float64]
+IntArray = npt.NDArray[np.intp]
+StrArray = npt.NDArray[np.str_]
 
 # Gravitational Constant, km^3 / (kg * s^2)
-G_KM = 6.67430e-20
+G_KM: float = 6.67430e-20
 
 
-# Object oriented foundation
+# Object-oriented foundation
 class CelestialBody(ABC):
     """Abstract Base Class enforcing the contract for 3D gravitating bodies."""
 
@@ -37,19 +45,21 @@ class CelestialBody(ABC):
         ----------
         name : str
             Name of the celestial body.
-        barycentric_pos_km : tuple of float
+        barycentric_pos_km : tuple of (float, float, float)
             Initial 3D barycentric position in kilometers.
         mass_kg : float
             Total mass of the body in kilograms.
         radius_km : float
             Physical radius of the body in kilometers.
         """
-        self.name = name
-        self.barycentric_pos = np.array(barycentric_pos_km, dtype=np.float64)
-        self.base_mass = float(mass_kg)
-        self.radius = float(radius_km)
-        self.coordinates = np.empty((0, 3), dtype=np.float64)
-        self.masses = np.empty(0, dtype=np.float64)
+        self.name: str = name
+        self.barycentric_pos: FloatArray = np.array(
+            barycentric_pos_km, dtype=np.float64
+        )
+        self.base_mass: float = float(mass_kg)
+        self.radius: float = float(radius_km)
+        self.coordinates: FloatArray = np.empty((0, 3), dtype=np.float64)
+        self.masses: FloatArray = np.empty(0, dtype=np.float64)
 
     @abstractmethod
     def sample_interior_masses(
@@ -75,12 +85,12 @@ class CelestialBody(ABC):
         ...
 
     @abstractmethod
-    def exact_potential_at(self, target_point: np.ndarray) -> float:
+    def exact_potential_at(self, target_point: FloatArray) -> float:
         """Compute exact O(N) Newtonian gravitational potential at a 3D point.
 
         Parameters
         ----------
-        target_point : np.ndarray
+        target_point : FloatArray
             Target 3D position vector in kilometers.
 
         Returns
@@ -90,7 +100,40 @@ class CelestialBody(ABC):
         """
         ...
 
-    # Dunder
+    def combine(
+        self, other: Union["CelestialBody", "BarycentricEnsemble"]
+    ) -> "BarycentricEnsemble":
+        """Combine this body with another body or ensemble.
+
+        Parameters
+        ----------
+        other : CelestialBody or BarycentricEnsemble
+            Body or ensemble to combine with.
+
+        Returns
+        -------
+        BarycentricEnsemble
+            Combined ensemble of point masses.
+        """
+        c1: FloatArray = self.coordinates
+        m1: FloatArray = self.masses
+        l1: StrArray = np.full(len(self), self.name, dtype=np.str_)
+
+        c2: FloatArray = other.coordinates
+        m2: FloatArray = other.masses
+        l2: StrArray = (
+            other.labels
+            if isinstance(other, BarycentricEnsemble)
+            else np.full(len(other), other.name, dtype=np.str_)
+        )
+
+        return BarycentricEnsemble(
+            coordinates=np.vstack([c1, c2]),
+            masses=np.concatenate([m1, m2]),
+            labels=np.concatenate([l1, l2]),
+        )
+
+    # Dunder methods
     def __len__(self) -> int:
         """Return number of sampled point masses.
 
@@ -99,7 +142,7 @@ class CelestialBody(ABC):
         int
             Count of point masses in the body.
         """
-        return len(self.masses)
+        return int(len(self.masses))
 
     def __repr__(self) -> str:
         """Return string representation of the celestial body.
@@ -109,7 +152,9 @@ class CelestialBody(ABC):
         str
             Formatted class summary with name, count, and total mass.
         """
-        total_m = np.sum(self.masses) if len(self) > 0 else self.base_mass
+        total_m: float = (
+            float(np.sum(self.masses)) if len(self) > 0 else self.base_mass
+        )
         return (
             f"{self.__class__.__name__}('{self.name}', "
             f"n={len(self):,}, mass={total_m:.3e} kg)"
@@ -128,24 +173,30 @@ class CelestialBody(ABC):
         bool
             True if this body has greater active mass than other.
         """
-        m_self = np.sum(self.masses) if len(self) > 0 else self.base_mass
-        m_other = np.sum(other.masses) if len(other) > 0 else other.base_mass
+        m_self: float = (
+            float(np.sum(self.masses)) if len(self) > 0 else self.base_mass
+        )
+        m_other: float = (
+            float(np.sum(other.masses)) if len(other) > 0 else other.base_mass
+        )
         return bool(m_self > m_other)
 
-    def __add__(self, other: "CelestialBody") -> "BarycentricEnsemble":
+    def __add__(
+        self, other: Union["CelestialBody", "BarycentricEnsemble"]
+    ) -> "BarycentricEnsemble":
         """Combine planetary bodies into a unified barycentric ensemble via `+`.
 
         Parameters
         ----------
-        other : CelestialBody
-            Another celestial body to combine with.
+        other : CelestialBody or BarycentricEnsemble
+            Another celestial body or ensemble to combine with.
 
         Returns
         -------
         BarycentricEnsemble
             Combined ensemble of point masses.
         """
-        return BarycentricEnsemble.combine(self, other)
+        return self.combine(other)
 
 
 class BarycentricEnsemble:
@@ -153,67 +204,85 @@ class BarycentricEnsemble:
 
     def __init__(
         self,
-        coordinates: np.ndarray,
-        masses: np.ndarray,
-        labels: np.ndarray,
+        coordinates: FloatArray,
+        masses: FloatArray,
+        labels: StrArray,
     ) -> None:
         """Initialize a barycentric ensemble.
 
         Parameters
         ----------
-        coordinates : np.ndarray
+        coordinates : FloatArray
             Combined (N, 3) array of positions in kilometers.
-        masses : np.ndarray
+        masses : FloatArray
             Combined (N,) array of point masses in kilograms.
-        labels : np.ndarray
+        labels : StrArray
             Combined (N,) array of source body names.
         """
-        self.coordinates = coordinates
-        self.masses = masses
-        self.labels = labels
+        self.coordinates: FloatArray = coordinates
+        self.masses: FloatArray = masses
+        self.labels: StrArray = labels
 
     @classmethod
-    def combine(
-        cls,
-        left: Union["CelestialBody", "BarycentricEnsemble"],
-        right: Union["CelestialBody", "BarycentricEnsemble"],
+    def from_bodies_list(
+        cls, bodies: Sequence[CelestialBody]
     ) -> "BarycentricEnsemble":
-        """Merge two bodies or ensembles into a single BarycentricEnsemble.
+        """Build a BarycentricEnsemble directly from a sequence of bodies in one pass.
 
         Parameters
         ----------
-        left : CelestialBody or BarycentricEnsemble
-            First body or ensemble.
-        right : CelestialBody or BarycentricEnsemble
-            Second body or ensemble.
+        bodies : Sequence of CelestialBody
+            Collection of celestial bodies to merge.
+
+        Returns
+        -------
+        BarycentricEnsemble
+            Unified ensemble containing all coordinates, masses, and labels.
+        """
+        if not bodies:
+            return cls(
+                coordinates=np.empty((0, 3), dtype=np.float64),
+                masses=np.empty(0, dtype=np.float64),
+                labels=np.empty(0, dtype=np.str_),
+            )
+        coords: FloatArray = np.vstack([b.coordinates for b in bodies])
+        masses: FloatArray = np.concatenate([b.masses for b in bodies])
+        labels: StrArray = np.concatenate(
+            [np.full(len(b), b.name, dtype=np.str_) for b in bodies]
+        )
+        return cls(coordinates=coords, masses=masses, labels=labels)
+
+    def combine(
+        self, other: Union[CelestialBody, "BarycentricEnsemble"]
+    ) -> "BarycentricEnsemble":
+        """Merge this ensemble with another body or ensemble.
+
+        Parameters
+        ----------
+        other : CelestialBody or BarycentricEnsemble
+            Body or ensemble to append.
 
         Returns
         -------
         BarycentricEnsemble
             Merged ensemble containing all coordinates, masses, and labels.
         """
-        c1, m1 = left.coordinates, left.masses
-        l1 = (
-            left.labels
-            if isinstance(left, BarycentricEnsemble)
-            else np.full(len(left), left.name)
+        c2: FloatArray = other.coordinates
+        m2: FloatArray = other.masses
+        l2: StrArray = (
+            other.labels
+            if isinstance(other, BarycentricEnsemble)
+            else np.full(len(other), other.name, dtype=np.str_)
         )
 
-        c2, m2 = right.coordinates, right.masses
-        l2 = (
-            right.labels
-            if isinstance(right, BarycentricEnsemble)
-            else np.full(len(right), right.name)
-        )
-
-        return cls(
-            coordinates=np.vstack([c1, c2]),
-            masses=np.concatenate([m1, m2]),
-            labels=np.concatenate([l1, l2]),
+        return BarycentricEnsemble(
+            coordinates=np.vstack([self.coordinates, c2]),
+            masses=np.concatenate([self.masses, m2]),
+            labels=np.concatenate([self.labels, l2]),
         )
 
     def __add__(
-        self, other: Union["CelestialBody", "BarycentricEnsemble"]
+        self, other: Union[CelestialBody, "BarycentricEnsemble"]
     ) -> "BarycentricEnsemble":
         """Combine this ensemble with another body or ensemble.
 
@@ -227,7 +296,7 @@ class BarycentricEnsemble:
         BarycentricEnsemble
             Combined ensemble.
         """
-        return BarycentricEnsemble.combine(self, other)
+        return self.combine(other)
 
     def __len__(self) -> int:
         """Return total number of point masses in the ensemble.
@@ -237,10 +306,8 @@ class BarycentricEnsemble:
         int
             Number of point masses.
         """
-        return len(self.masses)
-
-
-# Point Mass Gnerator
+        return int(len(self.masses))
+# Point Mass Generator
 class PlanetaryBody(CelestialBody):
     """Concrete planetary body separating physical position/velocity from density."""
 
@@ -258,9 +325,9 @@ class PlanetaryBody(CelestialBody):
         ----------
         name : str
             Name of the planetary body.
-        barycentric_pos_km : tuple of float
+        barycentric_pos_km : tuple of (float, float, float)
             Initial 3D barycentric position in kilometers.
-        velocity_kms : tuple of float
+        velocity_kms : tuple of (float, float, float)
             Initial 3D orbital velocity in km/s.
         mass_kg : float
             Total mass in kilograms.
@@ -268,8 +335,8 @@ class PlanetaryBody(CelestialBody):
             Body radius in kilometers.
         """
         super().__init__(name, barycentric_pos_km, mass_kg, radius_km)
-        self.velocity = np.array(velocity_kms, dtype=np.float64)
-        self.acceleration = np.zeros(3, dtype=np.float64)
+        self.velocity: FloatArray = np.array(velocity_kms, dtype=np.float64)
+        self.acceleration: FloatArray = np.zeros(3, dtype=np.float64)
 
     def sample_interior_masses(
         self,
@@ -291,42 +358,46 @@ class PlanetaryBody(CelestialBody):
         seed : int, optional
             Random seed for reproducibility, by default 42.
         """
-        rng = np.random.default_rng(seed)
-        sigma_km = self.radius * std_ratio
+        rng: np.random.Generator = np.random.default_rng(seed)
+        sigma_km: float = self.radius * std_ratio
 
-        offsets = rng.normal(loc=0.0, scale=sigma_km, size=(n_points, 3))
-        norms = np.linalg.norm(offsets, axis=1, keepdims=True)
-        max_r = 3.5 * self.radius
-        scale_back = np.where(norms > max_r, max_r / np.maximum(norms, 1e-9), 1.0)
+        offsets: FloatArray = rng.normal(
+            loc=0.0, scale=sigma_km, size=(n_points, 3)
+        )
+        norms: FloatArray = np.linalg.norm(offsets, axis=1, keepdims=True)
+        max_r: float = 3.5 * self.radius
+        scale_back: FloatArray = np.where(
+            norms > max_r, max_r / np.maximum(norms, 1e-9), 1.0
+        )
         self.coordinates = self.barycentric_pos + (offsets * scale_back)
 
-        r_norm = np.linalg.norm(offsets * scale_back, axis=1) / max(
-            self.radius, 1.0
-        )
-        raw_weights = np.exp(-0.5 * r_norm) * rng.uniform(
+        r_norm: FloatArray = np.linalg.norm(
+            offsets * scale_back, axis=1
+        ) / max(self.radius, 1.0)
+        raw_weights: FloatArray = np.exp(-0.5 * r_norm) * rng.uniform(
             0.9, 1.1, size=n_points
         )
-        total_mass = self.base_mass * mass_multiplier
+        total_mass: float = self.base_mass * mass_multiplier
         self.masses = (raw_weights / np.sum(raw_weights)) * total_mass
 
-    def translate(self, delta_pos_km: np.ndarray) -> None:
+    def translate(self, delta_pos_km: FloatArray) -> None:
         """Move the body center and all its point masses by delta_pos_km.
 
         Parameters
         ----------
-        delta_pos_km : np.ndarray
+        delta_pos_km : FloatArray
             3D displacement vector in kilometers.
         """
         self.barycentric_pos = self.barycentric_pos + delta_pos_km
         if len(self.coordinates) > 0:
             self.coordinates = self.coordinates + delta_pos_km
 
-    def exact_potential_at(self, target_point: np.ndarray) -> float:
+    def exact_potential_at(self, target_point: FloatArray) -> float:
         """Compute exact Newtonian gravitational potential at target_point.
 
         Parameters
         ----------
-        target_point : np.ndarray
+        target_point : FloatArray
             3D evaluation coordinate in kilometers.
 
         Returns
@@ -334,95 +405,144 @@ class PlanetaryBody(CelestialBody):
         float
             Gravitational potential in km^2 / s^2.
         """
-        diffs = target_point - self.coordinates
-        dists = np.maximum(np.linalg.norm(diffs, axis=1), 1.0)
+        diffs: FloatArray = target_point - self.coordinates
+        dists: FloatArray = np.maximum(np.linalg.norm(diffs, axis=1), 1.0)
         return float(-np.sum(G_KM * self.masses / dists))
 
 
-# Scikit learn and KD-Tree
+# Scikit-learn and KD-Tree
 @dataclass
 class MultipoleNode:
-    """Stores multipole moments (Monopole, Dipole, Quadrupole) for a cluster."""
+    """Stores multipole moments (Monopole, Dipole, Quadrupole) for a cluster.
 
-    center: np.ndarray
+    Attributes
+    ----------
+    center : FloatArray
+        3D centroid coordinate of the spatial cluster in kilometers.
+    monopole : float
+        Total mass of the cluster in kilograms.
+    dipole : FloatArray
+        3D mass dipole moment vector in kg * km.
+    quadrupole : FloatArray
+        3x3 traceless mass quadrupole moment tensor in kg * km^2.
+    """
+
+    center: FloatArray
     monopole: float
-    dipole: np.ndarray
-    quadrupole: np.ndarray
+    dipole: FloatArray
+    quadrupole: FloatArray
 
 
 class MultipoleGravitySolver:
-    """Hybrid solver combining KDTree near-field and multipole far-field."""
+    """Hybrid solver combining KDTree near-field and vectorized multipole far-field."""
 
     def __init__(
         self,
         ensemble: BarycentricEnsemble,
-        n_clusters: int = 24,
+        n_clusters: int = 6,
         leaf_size: int = 40,
     ) -> None:
-        """Initialize the hybrid multipole gravity solver.
+        """Initialize the hybrid multipole gravity solver and build spatial trees.
 
         Parameters
         ----------
         ensemble : BarycentricEnsemble
             Ensemble of point masses to index.
         n_clusters : int, optional
-            Number of spatial clusters for multipole tree, by default 24.
+            Requested number of spatial clusters for the multipole tree, by default 6.
+            Note: Automatically clamped to ``max(1, len(ensemble) // 10)`` to ensure
+            sufficient point masses per cluster when ``len(ensemble)`` is small.
         leaf_size : int, optional
             Leaf size for KDTree construction, by default 40.
         """
-        self.ensemble = ensemble
-        self.n_clusters = min(n_clusters, max(1, len(ensemble) // 10))
-        self.t_index_start = time.perf_counter()
-        self.kdtree = KDTree(
+        self.ensemble: BarycentricEnsemble = ensemble
+        self.n_clusters: int = min(n_clusters, max(1, len(ensemble) // 10))
+        self.t_index_start: float = time.perf_counter()
+        self.kdtree: KDTree = KDTree(
             ensemble.coordinates, leaf_size=leaf_size, metric="euclidean"
         )
-        self.kdtree_build_time = time.perf_counter() - self.t_index_start
+        self.kdtree_build_time: float = (
+            time.perf_counter() - self.t_index_start
+        )
+
         self.nodes: list[MultipoleNode] = []
+        self._centers: FloatArray = np.empty((0, 3), dtype=np.float64)
+        self._monopoles: FloatArray = np.empty(0, dtype=np.float64)
+        self._dipoles: FloatArray = np.empty((0, 3), dtype=np.float64)
+        self._quadrupoles: FloatArray = np.empty((0, 3, 3), dtype=np.float64)
+
+        self.build_multipole_tree()
 
     def build_multipole_tree(self) -> None:
-        """Partition point masses into spatial cells and compute multipoles."""
-        coords = self.ensemble.coordinates
-        masses = self.ensemble.masses
-
-        kmeans = MiniBatchKMeans(
+        """Partition point masses into spatial cells and compute multipoles vectorially."""
+        kmeans: MiniBatchKMeans = MiniBatchKMeans(
             n_clusters=self.n_clusters,
             random_state=42,
             n_init="auto",
             batch_size=8192,
         )
-        cluster_ids = kmeans.fit_predict(coords)
-        centroids = kmeans.cluster_centers_
+        kmeans.fit(self.ensemble.coordinates)
+        cluster_ids: IntArray = np.asarray(kmeans.labels_, dtype=np.intp)
+        centroids: FloatArray = np.asarray(
+            kmeans.cluster_centers_, dtype=np.float64
+        )
 
-        self.nodes.clear()
-        eye3 = np.eye(3)
+        monopoles_all: FloatArray = np.bincount(
+            cluster_ids, weights=self.ensemble.masses, minlength=self.n_clusters
+        ).astype(np.float64)
+        non_empty: npt.NDArray[np.bool_] = monopoles_all > 0
+        active_indices: IntArray = np.flatnonzero(non_empty)
 
-        for cid in range(self.n_clusters):
-            mask = cluster_ids == cid
-            if not np.any(mask):
-                continue
-            pts = coords[mask]
-            m = masses[mask]
-            r0 = centroids[cid]
-            s = pts - r0
+        remap: IntArray = np.full(self.n_clusters, -1, dtype=np.intp)
+        remap[active_indices] = np.arange(len(active_indices), dtype=np.intp)
+        mapped_ids: IntArray = remap[cluster_ids]
 
-            M = float(np.sum(m))
-            P = np.sum(m[:, None] * s, axis=0)
-            s_sq = np.sum(s ** 2, axis=1)
-            weighted_s = m[:, None] * s
-            Q = 3.0 * (weighted_s.T @ s) - np.sum(m * s_sq) * eye3
+        k_active: int = len(active_indices)
+        centers: FloatArray = centroids[non_empty]
+        monopoles: FloatArray = monopoles_all[non_empty]
 
-            self.nodes.append(
-                MultipoleNode(center=r0, monopole=M, dipole=P, quadrupole=Q)
+        s: FloatArray = self.ensemble.coordinates - centers[mapped_ids]
+        weighted_s: FloatArray = self.ensemble.masses[:, None] * s
+
+        dipoles: FloatArray = np.zeros((k_active, 3), dtype=np.float64)
+        np.add.at(dipoles, mapped_ids, weighted_s)
+
+        outer_products: FloatArray = weighted_s[:, :, None] * s[:, None, :]
+        q_outer: FloatArray = np.zeros((k_active, 3, 3), dtype=np.float64)
+        np.add.at(q_outer, mapped_ids, outer_products)
+
+        s_sq: FloatArray = np.sum(s ** 2, axis=1)
+        trace_weights: FloatArray = np.bincount(
+            mapped_ids,
+            weights=self.ensemble.masses * s_sq,
+            minlength=k_active,
+        ).astype(np.float64)
+        quadrupoles: FloatArray = (
+            3.0 * q_outer - trace_weights[:, None, None] * np.eye(3)
+        )
+
+        self._centers = centers
+        self._monopoles = monopoles
+        self._dipoles = dipoles
+        self._quadrupoles = quadrupoles
+        self.nodes = [
+            MultipoleNode(
+                center=centers[i],
+                monopole=float(monopoles[i]),
+                dipole=dipoles[i],
+                quadrupole=quadrupoles[i],
             )
+            for i in range(k_active)
+        ]
 
     def evaluate_multipole(
-        self, target_point: np.ndarray, order: int = 2
+        self, target_point: FloatArray, order: int = 2
     ) -> float:
-        """Evaluate gravitational potential up to expansion order (0, 1, or 2).
+        """Evaluate gravitational potential up to expansion order (0, 1, or 2) looplessly.
 
         Parameters
         ----------
-        target_point : np.ndarray
+        target_point : FloatArray
             3D target position vector in kilometers.
         order : int, optional
             Maximum multipole expansion order (0, 1, or 2), by default 2.
@@ -432,34 +552,30 @@ class MultipoleGravitySolver:
         float
             Approximated gravitational potential in km^2 / s^2.
         """
-        if not self.nodes:
-            self.build_multipole_tree()
+        d_vec: FloatArray = target_point - self._centers
+        d: FloatArray = np.maximum(np.linalg.norm(d_vec, axis=1), 1.0)
 
-        potential = 0.0
-        for node in self.nodes:
-            d_vec = target_point - node.center
-            d = max(float(np.linalg.norm(d_vec)), 1.0)
+        potential: float = float(np.sum(-G_KM * self._monopoles / d))
 
-            term0 = -G_KM * node.monopole / d
-            potential += term0
+        if order >= 1:
+            dipole_dots: FloatArray = np.einsum(
+                "ij,ij->i", self._dipoles, d_vec
+            )
+            potential += float(np.sum(-G_KM * dipole_dots / (d ** 3)))
 
-            if order >= 1:
-                term1 = -G_KM * float(np.dot(node.dipole, d_vec)) / (d ** 3)
-                potential += term1
-
-            if order >= 2:
-                quad_contract = float(d_vec @ node.quadrupole @ d_vec)
-                term2 = -0.5 * G_KM * quad_contract / (d ** 5)
-                potential += term2
+        if order >= 2:
+            quad_contract: FloatArray = np.einsum(
+                "ni,nij,nj->n", d_vec, self._quadrupoles, d_vec
+            )
+            potential += float(np.sum(-0.5 * G_KM * quad_contract / (d ** 5)))
 
         return potential
-
-    def evaluate_direct_exact(self, target_point: np.ndarray) -> float:
+    def evaluate_direct_exact(self, target_point: FloatArray) -> float:
         """Compute exact O(N) Newtonian potential across all point masses.
 
         Parameters
         ----------
-        target_point : np.ndarray
+        target_point : FloatArray
             3D evaluation coordinate in kilometers.
 
         Returns
@@ -467,30 +583,33 @@ class MultipoleGravitySolver:
         float
             Exact gravitational potential in km^2 / s^2.
         """
-        diffs = target_point - self.ensemble.coordinates
-        dists = np.maximum(np.linalg.norm(diffs, axis=1), 1.0)
+        diffs: FloatArray = target_point - self.ensemble.coordinates
+        dists: FloatArray = np.maximum(np.linalg.norm(diffs, axis=1), 1.0)
         return float(-np.sum(G_KM * self.ensemble.masses / dists))
 
     def query_kdtree_neighbors(
-        self, target_point: np.ndarray, k: int = 25
-    ) -> tuple[np.ndarray, np.ndarray]:
+        self, target_point: FloatArray, k: int = 25
+    ) -> tuple[FloatArray, IntArray]:
         """Use Scikit-learn KDTree to find k nearest point masses.
 
         Parameters
         ----------
-        target_point : np.ndarray
+        target_point : FloatArray
             3D query point in kilometers.
         k : int, optional
             Number of nearest neighbors to return, by default 25.
 
         Returns
         -------
-        tuple of (np.ndarray, np.ndarray)
+        tuple of (FloatArray, IntArray)
             Distances (km) and indices of the k nearest point masses.
         """
-        k_safe = min(k, len(self.ensemble))
+        k_safe: int = min(k, len(self.ensemble))
         dists, indices = self.kdtree.query([target_point], k=k_safe)
-        return dists[0], indices[0]
+        return (
+            np.asarray(dists[0], dtype=np.float64),
+            np.asarray(indices[0], dtype=np.intp),
+        )
 
 
 # 3D orbital body array
@@ -505,34 +624,40 @@ class MultipoleOrbitalSimulator:
         bodies : list of PlanetaryBody
             List of gravitating bodies in the system.
         """
-        self.bodies = bodies
-        self.elapsed_days = 0.0
-        self.trails: dict[str, list[np.ndarray]] = {
-            b.name: [b.barycentric_pos.copy()] for b in bodies
+        self.bodies: list[PlanetaryBody] = bodies
+        self.elapsed_days: float = 0.0
+        self.trails: dict[str, deque[FloatArray]] = {
+            b.name: deque([b.barycentric_pos.copy()], maxlen=80) for b in bodies
         }
         self._compute_accelerations()
 
     def _compute_accelerations(self) -> None:
-        """Compute net gravitational acceleration using multipole centroids."""
-        com_list: list[np.ndarray] = []
-        mass_list: list[float] = []
-        for b in self.bodies:
-            m_tot = float(np.sum(b.masses))
-            com = np.average(b.coordinates, axis=0, weights=b.masses)
-            com_list.append(com)
-            mass_list.append(m_tot)
+        """Compute net gravitational acceleration vectorially across all bodies."""
+        total_masses: FloatArray = np.array(
+            [np.sum(b.masses) for b in self.bodies], dtype=np.float64
+        )
+        com_positions: FloatArray = np.array(
+            [
+                np.average(b.coordinates, axis=0, weights=b.masses)
+                for b in self.bodies
+            ],
+            dtype=np.float64,
+        )
 
-        com_positions = np.array(com_list, dtype=np.float64)
-        total_masses = np.array(mass_list, dtype=np.float64)
+        # Pairwise displacement matrix r_ij = r_j - r_i with shape (N, N, 3)
+        r_vec: FloatArray = (
+            com_positions[None, :, :] - com_positions[:, None, :]
+        )
+        dists: FloatArray = np.linalg.norm(r_vec, axis=2)
+        np.fill_diagonal(dists, np.inf)
+        dists = np.maximum(dists, 10.0)
 
-        for i, body in enumerate(self.bodies):
-            acc = np.zeros(3, dtype=np.float64)
-            for j in range(len(self.bodies)):
-                if i == j:
-                    continue
-                r_vec = com_positions[j] - com_positions[i]
-                dist = max(float(np.linalg.norm(r_vec)), 10.0)
-                acc += G_KM * total_masses[j] * r_vec / (dist ** 3)
+        inv_dist3: FloatArray = 1.0 / (dists ** 3)
+        accelerations: FloatArray = G_KM * np.einsum(
+            "j,ij,ijk->ik", total_masses, inv_dist3, r_vec
+        )
+
+        for body, acc in zip(self.bodies, accelerations):
             body.acceleration = acc
 
     def step(self, dt_hours: float = 6.0, substeps: int = 12) -> None:
@@ -545,7 +670,7 @@ class MultipoleOrbitalSimulator:
         substeps : int, optional
             Number of symplectic integration substeps, by default 12.
         """
-        dt_sec = (dt_hours * 3600.0) / substeps
+        dt_sec: float = (dt_hours * 3600.0) / substeps
 
         for _ in range(substeps):
             for b in self.bodies:
@@ -560,14 +685,12 @@ class MultipoleOrbitalSimulator:
         self.elapsed_days += dt_hours / 24.0
         for b in self.bodies:
             self.trails[b.name].append(b.barycentric_pos.copy())
-            if len(self.trails[b.name]) > 80:
-                self.trails[b.name].pop(0)
 
 
 def create_pluto_system(
     total_n: int, std_ratio: float, mass_multiplier: float
 ) -> list[PlanetaryBody]:
-    """Create the Pluto barycentric system with positions and velocities.
+    """Explicitly create the Pluto barycentric system with positions and velocities.
 
     Parameters
     ----------
@@ -583,15 +706,15 @@ def create_pluto_system(
     list of PlanetaryBody
         Initialized planetary bodies for Pluto, Charon, and outer moons.
     """
-    m_pluto = 1.303e22 * mass_multiplier
-    m_charon = 1.586e21 * mass_multiplier
-    m_sys = m_pluto + m_charon
+    m_pluto: float = 1.303e22 * mass_multiplier
+    m_charon: float = 1.586e21 * mass_multiplier
+    m_sys: float = m_pluto + m_charon
 
-    r_pluto = 2035.0
-    r_charon = 17536.0
-    d_pc = r_pluto + r_charon
-    v_pluto = float(np.sqrt(G_KM * m_charon * r_pluto / (d_pc ** 2)))
-    v_charon = float(np.sqrt(G_KM * m_pluto * r_charon / (d_pc ** 2)))
+    r_pluto: float = 2035.0
+    r_charon: float = 17536.0
+    d_pc: float = r_pluto + r_charon
+    v_pluto: float = float(np.sqrt(G_KM * m_charon * r_pluto / (d_pc ** 2)))
+    v_charon: float = float(np.sqrt(G_KM * m_pluto * r_charon / (d_pc ** 2)))
 
     def circ_vel(x: float, y: float) -> tuple[float, float, float]:
         """Compute circular barycentric orbital velocity vector in km/s.
@@ -608,84 +731,113 @@ def create_pluto_system(
         tuple of (float, float, float)
             Circular velocity vector (vx, vy, vz) in km/s.
         """
-        r = float(np.hypot(x, y))
-        v_mag = float(np.sqrt(G_KM * m_sys / r))
+        r: float = float(np.hypot(x, y))
+        v_mag: float = float(np.sqrt(G_KM * m_sys / r))
         return (-v_mag * (y / r), v_mag * (x / r), 0.0)
 
-    specs: list[
-        tuple[
-            str,
-            tuple[float, float, float],
-            tuple[float, float, float],
-            float,
-            float,
-        ]
-    ] = [
-        ("Pluto", (-r_pluto, 0.0, 0.0), (0.0, -v_pluto, 0.0), 1.303e22, 1188.3),
-        ("Charon", (r_charon, 0.0, 0.0), (0.0, v_charon, 0.0), 1.586e21, 606.0),
-        (
-            "Styx",
-            (31000.0, 29500.0, 420.0),
-            circ_vel(31000.0, 29500.0),
-            7.500e15,
-            160.0,
-        ),
-        (
-            "Nix",
-            (-24000.0, 42300.0, -650.0),
-            circ_vel(-24000.0, 42300.0),
-            4.500e16,
-            230.0,
-        ),
-        (
-            "Kerberos",
-            (-51000.0, -26500.0, 890.0),
-            circ_vel(-51000.0, -26500.0),
-            1.650e16,
-            190.0,
-        ),
-        (
-            "Hydra",
-            (45500.0, -46200.0, -1100.0),
-            circ_vel(45500.0, -46200.0),
-            4.800e16,
-            260.0,
-        ),
-    ]
+    weights: FloatArray = np.array(
+        [0.45, 0.27, 0.06, 0.08, 0.06, 0.08], dtype=np.float64
+    )
+    counts: npt.NDArray[np.int64] = np.maximum(
+        50, (weights * total_n).astype(np.int64)
+    )
 
-    weights = np.array([0.45, 0.27, 0.06, 0.08, 0.06, 0.08])
-    counts = np.maximum(50, (weights * total_n).astype(int))
+    pluto = PlanetaryBody(
+        name="Pluto",
+        barycentric_pos_km=(-r_pluto, 0.0, 0.0),
+        velocity_kms=(0.0, -v_pluto, 0.0),
+        mass_kg=1.303e22,
+        radius_km=1188.3,
+    )
+    pluto.sample_interior_masses(
+        n_points=int(counts[0]),
+        std_ratio=std_ratio,
+        mass_multiplier=mass_multiplier,
+        seed=100,
+    )
 
-    bodies: list[PlanetaryBody] = []
-    for idx, (name, pos, vel, mass, rad) in enumerate(specs):
-        body = PlanetaryBody(
-            name=name,
-            barycentric_pos_km=pos,
-            velocity_kms=vel,
-            mass_kg=mass,
-            radius_km=rad,
-        )
-        body.sample_interior_masses(
-            n_points=int(counts[idx]),
-            std_ratio=std_ratio,
-            mass_multiplier=mass_multiplier,
-            seed=100 + idx,
-        )
-        bodies.append(body)
-    return bodies
+    charon = PlanetaryBody(
+        name="Charon",
+        barycentric_pos_km=(r_charon, 0.0, 0.0),
+        velocity_kms=(0.0, v_charon, 0.0),
+        mass_kg=1.586e21,
+        radius_km=606.0,
+    )
+    charon.sample_interior_masses(
+        n_points=int(counts[1]),
+        std_ratio=std_ratio,
+        mass_multiplier=mass_multiplier,
+        seed=101,
+    )
 
+    styx = PlanetaryBody(
+        name="Styx",
+        barycentric_pos_km=(31000.0, 29500.0, 420.0),
+        velocity_kms=circ_vel(31000.0, 29500.0),
+        mass_kg=7.500e15,
+        radius_km=160.0,
+    )
+    styx.sample_interior_masses(
+        n_points=int(counts[2]),
+        std_ratio=std_ratio,
+        mass_multiplier=mass_multiplier,
+        seed=102,
+    )
 
-# Ten millionth nth term, may take a moment to fully run
+    nix = PlanetaryBody(
+        name="Nix",
+        barycentric_pos_km=(-24000.0, 42300.0, -650.0),
+        velocity_kms=circ_vel(-24000.0, 42300.0),
+        mass_kg=4.500e16,
+        radius_km=230.0,
+    )
+    nix.sample_interior_masses(
+        n_points=int(counts[3]),
+        std_ratio=std_ratio,
+        mass_multiplier=mass_multiplier,
+        seed=103,
+    )
+
+    kerberos = PlanetaryBody(
+        name="Kerberos",
+        barycentric_pos_km=(-51000.0, -26500.0, 890.0),
+        velocity_kms=circ_vel(-51000.0, -26500.0),
+        mass_kg=1.650e16,
+        radius_km=190.0,
+    )
+    kerberos.sample_interior_masses(
+        n_points=int(counts[4]),
+        std_ratio=std_ratio,
+        mass_multiplier=mass_multiplier,
+        seed=104,
+    )
+
+    hydra = PlanetaryBody(
+        name="Hydra",
+        barycentric_pos_km=(45500.0, -46200.0, -1100.0),
+        velocity_kms=circ_vel(45500.0, -46200.0),
+        mass_kg=4.800e16,
+        radius_km=260.0,
+    )
+    hydra.sample_interior_masses(
+        n_points=int(counts[5]),
+        std_ratio=std_ratio,
+        mass_multiplier=mass_multiplier,
+        seed=105,
+    )
+
+    return [pluto, charon, styx, nix, kerberos, hydra]
+
 def run_ten_million_scaling_benchmark() -> list[dict[str, float | int]]:
     """Measure KDTree indexing, multipole solve time, error, and RAM.
 
     Returns
     -------
-    list of dict
+    list of dict of (str, float or int)
         Benchmark metrics across particle counts from 10,000 to 10,000,000.
     """
-    probe = np.array([8000.0, 12000.0, 3500.0], dtype=np.float64)
-    step_counts = [10_000, 100_000, 1_000_000, 5_000_000, 10_000_000]
+    probe: FloatArray = np.array([8000.0, 12000.0, 3500.0], dtype=np.float64)
+    step_counts: list[int] = [10_000, 100_000, 1_000_000, 5_000_000, 10_000_000]
     results: list[dict[str, float | int]] = []
 
     print(
@@ -700,25 +852,24 @@ def run_ten_million_scaling_benchmark() -> list[dict[str, float | int]]:
     print("-" * 82, flush=True)
 
     for n in step_counts:
-        bodies = create_pluto_system(
+        bodies: list[PlanetaryBody] = create_pluto_system(
             total_n=n, std_ratio=0.45, mass_multiplier=1.0
         )
-        ensemble = bodies[0] + bodies[1]
-        for b in bodies[2:]:
-            ensemble = ensemble + b
+        ensemble: BarycentricEnsemble = BarycentricEnsemble.from_bodies_list(
+            bodies
+        )
 
-        solver = MultipoleGravitySolver(ensemble, n_clusters=48)
-        t_mp0 = time.perf_counter()
-        solver.build_multipole_tree()
-        phi_mp = solver.evaluate_multipole(probe, order=2)
-        t_mp = time.perf_counter() - t_mp0
+        t_mp0: float = time.perf_counter()
+        solver = MultipoleGravitySolver(ensemble, n_clusters=len(bodies))
+        phi_mp: float = solver.evaluate_multipole(probe, order=2)
+        t_mp: float = time.perf_counter() - t_mp0
 
-        t_dir0 = time.perf_counter()
-        phi_dir = solver.evaluate_direct_exact(probe)
-        t_dir = time.perf_counter() - t_dir0
+        t_dir0: float = time.perf_counter()
+        phi_dir: float = solver.evaluate_direct_exact(probe)
+        t_dir: float = time.perf_counter() - t_dir0
 
-        rel_err = abs((phi_mp - phi_dir) / phi_dir) * 100.0
-        data_mb = (
+        rel_err: float = abs((phi_mp - phi_dir) / phi_dir) * 100.0
+        data_mb: float = (
             ensemble.coordinates.nbytes + ensemble.masses.nbytes
         ) / (1024 ** 2)
 
@@ -744,8 +895,7 @@ def run_ten_million_scaling_benchmark() -> list[dict[str, float | int]]:
 class PlutoMultipoleDashboard:
     """Interactive HoloViz Panel UI with Plotly 3D Viewports + 10M Profiler."""
 
-    # Colors can be adjusted for me
-    PALETTE = {
+    PALETTE: dict[str, str] = {
         "Pluto": "#d95f02",
         "Charon": "#7570b3",
         "Styx": "#66a61e",
@@ -756,45 +906,47 @@ class PlutoMultipoleDashboard:
 
     def __init__(self) -> None:
         """Initialize dashboard widgets, simulator state, and tab bindings."""
-        self.probe_point = np.array(
+        self.probe_point: FloatArray = np.array(
             [8000.0, 12000.0, 3500.0], dtype=np.float64
         )
 
         # Shared System Controls
-        self.std_slider = pn.widgets.FloatSlider(
+        self.std_slider: pn.widgets.FloatSlider = pn.widgets.FloatSlider(
             name="Interior Spread (Std Dev / Radius)",
             start=0.15,
             end=1.50,
             step=0.05,
             value=0.45,
         )
-        self.mass_slider = pn.widgets.FloatSlider(
+        self.mass_slider: pn.widgets.FloatSlider = pn.widgets.FloatSlider(
             name="System Mass Multiplier",
             start=0.2,
             end=5.0,
             step=0.2,
             value=1.0,
         )
-        self.n_slider = pn.widgets.IntSlider(
+        self.n_slider: pn.widgets.IntSlider = pn.widgets.IntSlider(
             name="Point-Mass Count (n)",
             start=2_000,
             end=100_000,
             step=2_000,
             value=15_000,
         )
-        self.order_selector = pn.widgets.RadioButtonGroup(
-            name="Multipole Expansion Order",
-            options={
-                "Order 0 (Monopole)": 0,
-                "Order 1 (Dipole)": 1,
-                "Order 2 (Quadrupole)": 2,
-            },
-            value=2,
-            button_type="primary",
+        self.order_selector: pn.widgets.RadioButtonGroup = (
+            pn.widgets.RadioButtonGroup(
+                name="Multipole Expansion Order",
+                options={
+                    "Order 0 (Monopole)": 0,
+                    "Order 1 (Dipole)": 1,
+                    "Order 2 (Quadrupole)": 2,
+                },
+                value=2,
+                button_type="primary",
+            )
         )
 
         # 3D Simulation Controls
-        self.sim_player = pn.widgets.Player(
+        self.sim_player: pn.widgets.Player = pn.widgets.Player(
             name="Orbital Playback",
             start=0,
             end=500,
@@ -803,20 +955,20 @@ class PlutoMultipoleDashboard:
             interval=300,
             loop_policy="loop",
         )
-        self.dt_slider = pn.widgets.FloatSlider(
+        self.dt_slider: pn.widgets.FloatSlider = pn.widgets.FloatSlider(
             name="Time Step per Frame (Hours)",
             start=1.0,
             end=24.0,
             step=1.0,
             value=6.0,
         )
-        self.reset_btn = pn.widgets.Button(
+        self.reset_btn: pn.widgets.Button = pn.widgets.Button(
             name="Reset Orbits", button_type="warning", width=120
         )
         self.reset_btn.on_click(self._reset_simulation)
 
         # Stage 7 Benchmark Trigger
-        self.bench_btn = pn.widgets.Button(
+        self.bench_btn: pn.widgets.Button = pn.widgets.Button(
             name="Run 10,000,000-Point Scaling Benchmark",
             button_type="success",
             width=280,
@@ -848,10 +1000,10 @@ class PlutoMultipoleDashboard:
         event : object, optional
             Panel button click event payload, by default None.
         """
-        bodies = create_pluto_system(
-            total_n=self.n_slider.value,
-            std_ratio=self.std_slider.value,
-            mass_multiplier=self.mass_slider.value,
+        bodies: list[PlanetaryBody] = create_pluto_system(
+            total_n=int(self.n_slider.value),
+            std_ratio=float(self.std_slider.value),
+            mass_multiplier=float(self.mass_slider.value),
         )
         self.simulator = MultipoleOrbitalSimulator(bodies)
         self.sim_player.value = 0
@@ -861,7 +1013,7 @@ class PlutoMultipoleDashboard:
         bodies: list[PlanetaryBody],
         ensemble: BarycentricEnsemble,
         solver: MultipoleGravitySolver | None = None,
-        trails: dict[str, list[np.ndarray]] | None = None,
+        trails: dict[str, deque[FloatArray]] | None = None,
         title: str = "3D Pluto Barycentric System",
     ) -> go.Figure:
         """Create an interactive mouse-rotatable Plotly 3D scatter figure.
@@ -874,7 +1026,7 @@ class PlutoMultipoleDashboard:
             Combined point-mass ensemble.
         solver : MultipoleGravitySolver or None, optional
             Solver containing multipole cluster centers, by default None.
-        trails : dict of str to list of np.ndarray or None, optional
+        trails : dict of (str, deque of FloatArray) or None, optional
             Historical orbital position trails per body, by default None.
         title : str, optional
             Plot title, by default "3D Pluto Barycentric System".
@@ -884,30 +1036,50 @@ class PlutoMultipoleDashboard:
         go.Figure
             Configured Plotly 3D figure.
         """
-        fig = go.Figure()
-
-        rng = np.random.default_rng(42)
-        n_total = len(ensemble)
-        idx = rng.choice(n_total, size=min(5500, n_total), replace=False)
-        coords_sub = ensemble.coordinates[idx]
-        labels_sub = ensemble.labels[idx]
+        fig: go.Figure = go.Figure()
+        rng: np.random.Generator = np.random.default_rng(42)
 
         for body in bodies:
-            color = self.PALETTE.get(body.name, "#333333")
-            mask = labels_sub == body.name
-            if np.any(mask):
+            color: str = self.PALETTE.get(body.name, "#333333")
+            coords: FloatArray = body.coordinates
+
+            # Subsample up to 900 interior points per body so all 6 bodies stay visible
+            if len(coords) > 900:
+                idx = rng.choice(len(coords), size=900, replace=False)
+                coords = coords[idx]
+
+            if len(coords) > 0:
                 fig.add_trace(
                     go.Scatter3d(
-                        x=coords_sub[mask, 0],
-                        y=coords_sub[mask, 1],
-                        z=coords_sub[mask, 2],
+                        x=coords[:, 0],
+                        y=coords[:, 1],
+                        z=coords[:, 2],
                         mode="markers",
-                        name=body.name,
-                        marker=dict(size=2.5, color=color, opacity=0.65),
+                        name=f"{body.name} Cloud",
+                        marker=dict(size=2.5, color=color, opacity=0.45),
+                        showlegend=False,
                     )
                 )
+
+            # Plot the exact barycentric center point of each body
+            fig.add_trace(
+                go.Scatter3d(
+                    x=[float(body.barycentric_pos[0])],
+                    y=[float(body.barycentric_pos[1])],
+                    z=[float(body.barycentric_pos[2])],
+                    mode="markers",
+                    name=body.name,
+                    marker=dict(
+                        size=6,
+                        color=color,
+                        symbol="circle",
+                        line=dict(color="black", width=1),
+                    ),
+                )
+            )
+
             if trails is not None and body.name in trails:
-                tr = np.array(trails[body.name])
+                tr: FloatArray = np.array(trails[body.name], dtype=np.float64)
                 fig.add_trace(
                     go.Scatter3d(
                         x=tr[:, 0],
@@ -921,7 +1093,9 @@ class PlutoMultipoleDashboard:
                 )
 
         if solver is not None and solver.nodes:
-            mp_centers = np.array([node.center for node in solver.nodes])
+            mp_centers: FloatArray = np.array(
+                [node.center for node in solver.nodes], dtype=np.float64
+            )
             fig.add_trace(
                 go.Scatter3d(
                     x=mp_centers[:, 0],
@@ -961,6 +1135,7 @@ class PlutoMultipoleDashboard:
         )
         return fig
 
+    
     def _step_and_render_orbit(
         self, frame: int, dt_hours: float
     ) -> pn.Row:
@@ -981,17 +1156,18 @@ class PlutoMultipoleDashboard:
         if frame > 0:
             self.simulator.step(dt_hours=dt_hours, substeps=10)
 
-        bodies = self.simulator.bodies
-        ensemble = bodies[0] + bodies[1]
-        for b in bodies[2:]:
-            ensemble = ensemble + b
-
-        solver = MultipoleGravitySolver(ensemble, n_clusters=18)
-        phi_probe = solver.evaluate_multipole(
-            self.probe_point, order=self.order_selector.value
+        bodies: list[PlanetaryBody] = self.simulator.bodies
+        ensemble: BarycentricEnsemble = BarycentricEnsemble.from_bodies_list(
+            bodies
         )
 
-        fig_3d = self._build_plotly_3d_system(
+        solver = MultipoleGravitySolver(ensemble, n_clusters=len(bodies))
+        active_order: int = int(self.order_selector.value)
+        phi_probe: float = solver.evaluate_multipole(
+            self.probe_point, order=active_order
+        )
+
+        fig_3d: go.Figure = self._build_plotly_3d_system(
             bodies=bodies,
             ensemble=ensemble,
             trails=self.simulator.trails,
@@ -1001,7 +1177,7 @@ class PlutoMultipoleDashboard:
             ),
         )
 
-        status = pn.pane.Markdown(
+        status: pn.pane.Markdown = pn.pane.Markdown(
             f"### Live Simulation Telemetry\n"
             f"- **Simulated Time:** `{self.simulator.elapsed_days:.2f} "
             f"Earth days` (`{self.simulator.elapsed_days / 6.387:.2f}` "
@@ -1009,7 +1185,7 @@ class PlutoMultipoleDashboard:
             f"- **Active Point Masses:** `{len(ensemble):,}`\n"
             f"- **Live KDTree Rebuild:** "
             f"`{solver.kdtree_build_time * 1000:.2f} ms`\n"
-            f"- **Live Probe Potential (Order {self.order_selector.value}):** "
+            f"- **Live Probe Potential (Order {active_order}):** "
             f"`{phi_probe:.6e} km²/s²`\n\n"
             f"*Tip: Drag with your mouse to rotate in 3D or scroll to zoom "
             f"while playing.*"
@@ -1017,11 +1193,11 @@ class PlutoMultipoleDashboard:
         return pn.Row(pn.pane.Plotly(fig_3d), status)
 
     def _run_and_render(
-            self,
-            std_ratio: float,
-            mass_mult: float,
-            n_points: int,
-            mp_order: int,
+        self,
+        std_ratio: float,
+        mass_mult: float,
+        n_points: int,
+        mp_order: int,
     ) -> pn.Row:
         """Compute multipole potentials and render 3D view plus error chart.
 
@@ -1041,33 +1217,32 @@ class PlutoMultipoleDashboard:
         pn.Row
             Panel row with 3D Plotly scatter plot, error bar chart, and stats.
         """
-        t0 = time.perf_counter()
+        t0: float = time.perf_counter()
 
-        bodies = create_pluto_system(
+        bodies: list[PlanetaryBody] = create_pluto_system(
             total_n=n_points,
             std_ratio=std_ratio,
             mass_multiplier=mass_mult,
         )
-        ensemble = bodies[0] + bodies[1]
-        for b in bodies[2:]:
-            ensemble = ensemble + b
+        ensemble: BarycentricEnsemble = BarycentricEnsemble.from_bodies_list(
+            bodies
+        )
 
-        solver = MultipoleGravitySolver(ensemble, n_clusters=24)
-        solver.build_multipole_tree()
+        solver = MultipoleGravitySolver(ensemble, n_clusters=len(bodies))
 
-        t_exact0 = time.perf_counter()
-        phi_exact = solver.evaluate_direct_exact(self.probe_point)
-        t_exact = time.perf_counter() - t_exact0
+        t_exact0: float = time.perf_counter()
+        phi_exact: float = solver.evaluate_direct_exact(self.probe_point)
+        t_exact: float = time.perf_counter() - t_exact0
 
         errors_pct: dict[int, float] = {}
-        t_mp_selected = 0.0
-        phi_selected = 0.0
+        t_mp_selected: float = 0.0
+        phi_selected: float = 0.0
         for order in (0, 1, 2):
-            t_mp0 = time.perf_counter()
-            phi_approx = solver.evaluate_multipole(
+            t_mp0: float = time.perf_counter()
+            phi_approx: float = solver.evaluate_multipole(
                 self.probe_point, order=order
             )
-            dt = time.perf_counter() - t_mp0
+            dt: float = time.perf_counter() - t_mp0
             errors_pct[order] = (
                 abs((phi_approx - phi_exact) / phi_exact) * 100.0
             )
@@ -1076,20 +1251,20 @@ class PlutoMultipoleDashboard:
                 phi_selected = phi_approx
 
         nn_dists, _ = solver.query_kdtree_neighbors(self.probe_point, k=10)
-        total_elapsed = time.perf_counter() - t0
-        data_mb = (
+        total_elapsed: float = time.perf_counter() - t0
+        data_mb: float = (
             ensemble.coordinates.nbytes + ensemble.masses.nbytes
         ) / (1024 ** 2)
 
-        fig_3d = self._build_plotly_3d_system(
+        fig_3d: go.Figure = self._build_plotly_3d_system(
             bodies=bodies,
             ensemble=ensemble,
             solver=solver,
             title="Interactive 3D Point-Mass Cloud & Multipole Nodes",
         )
-        fig_err = self._build_error_chart(errors_pct, mp_order)
+        fig_err: Figure = self._build_error_chart(errors_pct, mp_order)
 
-        telemetry = (
+        telemetry: str = (
             f"### Numerical Accuracy & Optimization Telemetry\n"
             f"- **Active Point Masses (`len(ensemble)`):** "
             f"`{len(ensemble):,}`\n"
@@ -1104,7 +1279,7 @@ class PlutoMultipoleDashboard:
             f"- **Multipole Eval vs Direct Eval:** "
             f"`{t_mp_selected * 1000:.3f} ms` vs "
             f"`{t_exact * 1000:.3f} ms`\n"
-            f"- **Nearest Point Mass to Probe:** `{nn_dists[0]:,.1f} km`\n"
+            f"- **Nearest Point Mass to Probe:** `{float(nn_dists[0]):,.1f} km`\n"
             f"- **Array Memory Footprint:** `{data_mb:.2f} MB` "
             f"(Total step: `{total_elapsed:.3f} s`)"
         )
@@ -1116,15 +1291,14 @@ class PlutoMultipoleDashboard:
             ),
         )
 
-    # marginal error check
     def _build_error_chart(
-            self, errors_pct: dict[int, float], active_order: int
+        self, errors_pct: dict[int, float], active_order: int
     ) -> Figure:
         """Build Matplotlib bar chart comparing multipole expansion errors.
 
         Parameters
         ----------
-        errors_pct : dict of int to float
+        errors_pct : dict of (int, float)
             Relative percentage errors keyed by multipole order (0, 1, 2).
         active_order : int
             Currently highlighted multipole order.
@@ -1134,14 +1308,16 @@ class PlutoMultipoleDashboard:
         matplotlib.figure.Figure
             Generated Matplotlib figure object.
         """
+        fig: Figure
+        ax: Axes
         fig, ax = plt.subplots(figsize=(4.4, 2.8))
-        orders = [
+        orders: list[str] = [
             "Order 0\n(Monopole)",
             "Order 1\n(+ Dipole)",
             "Order 2\n(+ Quadrupole)",
         ]
-        vals = [errors_pct[0], errors_pct[1], errors_pct[2]]
-        bar_colors = [
+        vals: list[float] = [errors_pct[0], errors_pct[1], errors_pct[2]]
+        bar_colors: list[str] = [
             "#8da0cb" if i != active_order else "#fc8d62" for i in range(3)
         ]
         bars = ax.bar(
@@ -1178,9 +1354,18 @@ class PlutoMultipoleDashboard:
         pn.Column
             Panel column containing Markdown benchmark table and scaling plots.
         """
-        rows = run_ten_million_scaling_benchmark()
+        if not event:
+            return pn.Column(
+                pn.pane.Markdown(
+                    "Click **Run 10,000,000-Point Scaling Benchmark** above to start."
+                )
+            )
+        
+        rows: list[dict[str, float | int]] = (
+            run_ten_million_scaling_benchmark()
+        )
 
-        md_lines = [
+        md_lines: list[str] = [
             "### Stage 7: Scaling Benchmark Results "
             "(n = 10,000 → 10,000,000)\n",
             "| n Points | KDTree Build (s) | Multipole Solve (s) | "
@@ -1194,8 +1379,11 @@ class PlutoMultipoleDashboard:
                 f"{r['error_pct']:.5f}% | {r['ram_mb']:.1f} |"
             )
 
+        fig: Figure
+        ax1: Axes
+        ax2: Axes
         fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.5, 4.0))
-        ns = [r["n"] for r in rows]
+        ns: list[float | int] = [r["n"] for r in rows]
         ax1.plot(
             ns, [r["kdtree_s"] for r in rows], "o-", label="KDTree Build (s)"
         )
@@ -1230,8 +1418,6 @@ class PlutoMultipoleDashboard:
             pn.pane.Matplotlib(fig, dpi=105),
         )
 
-    # Panel
-
     def panel_app(self) -> pn.Column:
         """Assemble the complete multi-tab HoloViz Panel application.
 
@@ -1240,21 +1426,21 @@ class PlutoMultipoleDashboard:
         pn.Column
             Root Panel layout containing controls and tabs.
         """
-        title = pn.pane.Markdown(
+        title: pn.pane.Markdown = pn.pane.Markdown(
             "# Pluto-Charon Barycentric System: "
             "KDTree, Multipole & 3D Orbital Simulation"
         )
-        shared_controls = pn.Column(
+        shared_controls: pn.Column = pn.Column(
             pn.Row(self.std_slider, self.mass_slider, self.n_slider),
             pn.Row(
                 pn.pane.Markdown("**Expansion Order:**"), self.order_selector
             ),
         )
-        sim_controls = pn.Row(
+        sim_controls: pn.Row = pn.Row(
             self.sim_player, self.dt_slider, self.reset_btn
         )
 
-        tabs = pn.Tabs(
+        tabs: pn.Tabs = pn.Tabs(
             ("1. Multipole & Accuracy Explorer", self.static_view),
             (
                 "2. Live 3D Orbital Simulation",
@@ -1270,26 +1456,23 @@ class PlutoMultipoleDashboard:
 
 def main() -> None:
     """Run default Pluto-Charon multipole verification and save figures."""
-    from pathlib import Path
-
-    out_dir = Path("figures")
+    out_dir: Path = Path("figures")
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    probe = np.array([8000.0, 12000.0, 3500.0], dtype=np.float64)
-    bodies = create_pluto_system(
+    probe: FloatArray = np.array([8000.0, 12000.0, 3500.0], dtype=np.float64)
+    bodies: list[PlanetaryBody] = create_pluto_system(
         total_n=15_000, std_ratio=0.45, mass_multiplier=1.0
     )
-    ensemble = bodies[0] + bodies[1]
-    for b in bodies[2:]:
-        ensemble = ensemble + b
+    ensemble: BarycentricEnsemble = BarycentricEnsemble.from_bodies_list(
+        bodies
+    )
 
-    solver = MultipoleGravitySolver(ensemble, n_clusters=24)
-    solver.build_multipole_tree()
-    phi_exact = solver.evaluate_direct_exact(probe)
+    solver = MultipoleGravitySolver(ensemble, n_clusters=len(bodies))
+    phi_exact: float = solver.evaluate_direct_exact(probe)
 
     errors_pct: dict[int, float] = {}
     for order in (0, 1, 2):
-        phi_approx = solver.evaluate_multipole(probe, order=order)
+        phi_approx: float = solver.evaluate_multipole(probe, order=order)
         errors_pct[order] = (
             abs((phi_approx - phi_exact) / phi_exact) * 100.0
         )
@@ -1305,37 +1488,39 @@ def main() -> None:
 
     # Pluto-Charon orbital period check
     sim = MultipoleOrbitalSimulator(bodies)
-    r_init = float(
+    r_init: float = float(
         np.linalg.norm(
             bodies[1].barycentric_pos - bodies[0].barycentric_pos
         )
     )
     # Pluto-Charon period (~6.387 days = 153.288 hours)
     sim.step(dt_hours=153.288, substeps=300)
-    r_final = float(
+    r_final: float = float(
         np.linalg.norm(
             bodies[1].barycentric_pos - bodies[0].barycentric_pos
         )
     )
-    sep_drift_pct = abs((r_final - r_init) / r_init) * 100.0
+    sep_drift_pct: float = abs((r_final - r_init) / r_init) * 100.0
     print(
         f"Pluto-Charon Separation Drift (1 Orbit): {sep_drift_pct:.4f}%",
         flush=True,
     )
 
-    # Save required
+    # Save required figures
     dashboard = PlutoMultipoleDashboard()
-    fig_err = dashboard._build_error_chart(errors_pct, active_order=2)
+    fig_err: Figure = dashboard._build_error_chart(errors_pct, active_order=2)
     fig_err.savefig(
         out_dir / "multipole_error.png", dpi=150, bbox_inches="tight"
     )
 
+    fig_orbit: Figure
+    ax_orbit: Axes
     fig_orbit, ax_orbit = plt.subplots(figsize=(6.0, 6.0))
     for body in bodies:
-        tr = np.array(sim.trails[body.name])
+        tr: FloatArray = np.array(sim.trails[body.name], dtype=np.float64)
         ax_orbit.scatter(
-            body.barycentric_pos[0],
-            body.barycentric_pos[1],
+            float(body.barycentric_pos[0]),
+            float(body.barycentric_pos[1]),
             label=body.name,
             color=dashboard.PALETTE[body.name],
             s=40,
@@ -1359,10 +1544,21 @@ def main() -> None:
 
 # Entry
 if __name__ == "__main__":
-    if "--benchmark-10m" in sys.argv:
+    parser: argparse.ArgumentParser = argparse.ArgumentParser(
+        description="Pluto-Charon Barycentric System multipole gravity solver and simulation."
+    )
+    parser.add_argument(
+        "--benchmark-10m",
+        action="store_true",
+        help="Run the 10,000,000-point scaling benchmark.",
+    )
+    args: argparse.Namespace = parser.parse_args()
+
+    if args.benchmark_10m:
         run_ten_million_scaling_benchmark()
     else:
         main()
 elif __name__.startswith("bokeh"):
-    dashboard = PlutoMultipoleDashboard().panel_app()
-    dashboard.servable()
+    dashboard_app: pn.Column = PlutoMultipoleDashboard().panel_app()
+    dashboard_app.servable()
+    
